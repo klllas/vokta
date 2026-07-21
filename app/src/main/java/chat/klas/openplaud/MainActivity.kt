@@ -162,15 +162,18 @@ fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
     var update by remember { mutableStateOf<Api.Version?>(null) }
     var updating by remember { mutableStateOf(false) }
     var showSync by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
 
     fun reload() {
         loading = true; error = null
         scope.launch {
-            try { items = api.listRecordings() } catch (e: Exception) { error = e.message }
+            try { items = api.listRecordings(query) } catch (e: Exception) { error = e.message }
             loading = false
         }
     }
-    LaunchedEffect(Unit) { reload(); update = Ota.check(ctx, api) }
+    LaunchedEffect(Unit) { update = Ota.check(ctx, api) }
+    // Load on mount and re-search (debounced) as the query changes.
+    LaunchedEffect(query) { if (query.isNotEmpty()) kotlinx.coroutines.delay(350); reload() }
 
     Scaffold(
         topBar = {
@@ -218,6 +221,14 @@ fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
                     }
                 }
             }
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                placeholder = { Text("Hledat v přepisech") },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "vymazat") } },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            )
             Box(Modifier.fillMaxSize()) {
                 when {
                     loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
@@ -227,7 +238,9 @@ fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
                     }
                     items.isEmpty() -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Outlined.GraphicEq, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(8.dp)); Text("Zatím žádné nahrávky", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(8.dp))
+                        Text(if (query.isBlank()) "Zatím žádné nahrávky" else "Nic nenalezeno",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
                         items(items) { r -> RecordingRow(r) { onOpen(r) } }
@@ -326,7 +339,11 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
     val player = remember { MediaPlayer() }
     var playing by remember { mutableStateOf(false) }
     var prepared by remember { mutableStateOf(false) }
+    var preparing by remember { mutableStateOf(false) }
     var posMs by remember { mutableStateOf(0) }
+    var question by remember { mutableStateOf("") }
+    var answer by remember { mutableStateOf<String?>(null) }
+    var asking by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { runCatching { player.release() } } }
 
     // Lazily fetch the full recording (with per-line segment timings) for tap-to-seek.
@@ -343,12 +360,14 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
 
     fun preparedThen(action: () -> Unit) {
         if (prepared) { action(); return }
+        preparing = true
         runCatching {
             player.reset(); player.setDataSource(rec.audioUrl(api))
-            player.setOnPreparedListener { prepared = true; action() }
+            player.setOnPreparedListener { prepared = true; preparing = false; action() }
+            player.setOnErrorListener { _, _, _ -> preparing = false; playing = false; toast = "přehrávání selhalo"; true }
             player.setOnCompletionListener { playing = false }
             player.prepareAsync()
-        }.onFailure { toast = "přehrávání selhalo" }
+        }.onFailure { preparing = false; toast = "přehrávání selhalo" }
     }
     fun togglePlay() {
         if (playing) { player.pause(); playing = false }
@@ -358,16 +377,20 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
 
     Scaffold(topBar = {
         TopAppBar(title = { Text(prettyTs(rec)) },
-            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "zpět") } })
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "zpět") } },
+            actions = {
+                IconButton(onClick = { shareRecording(ctx, rec) }) { Icon(Icons.Filled.Share, "sdílet") }
+            })
     }) { pad ->
         Column(Modifier.padding(pad).padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("${fmtDur(rec.duration)} · ${rec.numSpeakers} mluvčí" + if (!rec.inMemory) " · SMAZÁNO Z PAMĚTI" else "",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-            OutlinedButton(onClick = { togglePlay() }, modifier = Modifier.fillMaxWidth()) {
-                Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
-                Spacer(Modifier.width(8.dp)); Text(if (playing) "Pauza" else "Přehrát nahrávku")
+            OutlinedButton(onClick = { togglePlay() }, enabled = !preparing, modifier = Modifier.fillMaxWidth()) {
+                if (preparing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
+                Spacer(Modifier.width(8.dp)); Text(if (preparing) "Načítám…" else if (playing) "Pauza" else "Přehrát nahrávku")
             }
 
             ElevatedCard(Modifier.fillMaxWidth()) {
@@ -384,6 +407,38 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
                         }
                     }, enabled = !busy) {
                         if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Vytvořit shrnutí")
+                    }
+                }
+            }
+
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Zeptat se AI", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = question, onValueChange = { question = it },
+                        placeholder = { Text("Např. Na čem jsme se domluvili?") },
+                        singleLine = false, modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            val q = question.trim(); if (q.isEmpty()) return@Button
+                            asking = true; answer = null
+                            scope.launch {
+                                try { answer = api.ask(rec.id, q) }
+                                catch (e: Exception) { toast = "dotaz selhal: ${e.message}" }
+                                asking = false
+                            }
+                        },
+                        enabled = !asking && question.isNotBlank()
+                    ) {
+                        if (asking) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else { Icon(Icons.Filled.QuestionAnswer, null); Spacer(Modifier.width(8.dp)); Text("Zeptat se") }
+                    }
+                    answer?.let {
+                        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(it, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
             }
@@ -452,6 +507,27 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
 
 private fun fmtClock(sec: Double): String {
     val t = sec.toInt(); return "%d:%02d".format(t / 60, t % 60)
+}
+
+/** Export a recording's summary + transcript through the Android share sheet. */
+private fun shareRecording(ctx: Context, rec: Recording) {
+    val body = buildString {
+        append("Vokta — ").append(prettyTs(rec)).append("\n")
+        append("${fmtDur(rec.duration)} · ${rec.numSpeakers} mluvčí\n\n")
+        rec.summary?.let { append("SHRNUTÍ\n").append(it).append("\n\n") }
+        append("PŘEPIS\n")
+        val segs = rec.segments
+        if (!segs.isNullOrEmpty())
+            segs.forEach { s -> append(fmtClock(s.start)).append("  ")
+                .append(if (s.speaker != null) "[${s.speaker}] " else "").append(s.text.trim()).append("\n") }
+        else append(rec.transcript)
+    }
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(android.content.Intent.EXTRA_SUBJECT, "Vokta — ${prettyTs(rec)}")
+        putExtra(android.content.Intent.EXTRA_TEXT, body)
+    }
+    runCatching { ctx.startActivity(android.content.Intent.createChooser(send, "Sdílet přepis")) }
 }
 
 private fun Recording.audioUrl(api: Api) = "${api.audioBase}/api/mobile/audio/$id?token=${api.bearer}"

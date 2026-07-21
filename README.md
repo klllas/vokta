@@ -36,11 +36,12 @@ implementing the same endpoints works:
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/mobile/recordings` | list recordings + transcripts |
-| `GET /api/mobile/recordings/{id}` · `DELETE` | one recording · remove from memory |
+| `GET /api/mobile/recordings` `?q=` | list recordings + transcripts (optional full-text search) |
+| `GET /api/mobile/recordings/{id}` · `DELETE` | one recording (incl. segment timings) · remove from memory |
 | `POST /api/mobile/recordings/{id}/summarize` | on-demand summary |
+| `POST /api/mobile/recordings/{id}/ask` | grounded Q&A over the transcript |
 | `POST /api/mobile/upload` | receive a pulled MP3 → transcribe pipeline |
-| `GET /api/mobile/audio/{id}` | stream the MP3 for playback |
+| `GET /api/mobile/audio/{id}` | stream the MP3 for playback (supports HTTP Range/seek) |
 | `GET /api/mobile/version` · `GET /api/mobile/apk` | OTA |
 
 ## The pen protocol (reverse-engineered)
@@ -65,10 +66,13 @@ On first launch, enter your server URL and mobile token, then enable
 
 ## Status & roadmap
 
-Working: BLE record/sync/delete, auto-record on call, transcription, diarization,
-summary, playback, OTA. Planned (see issues): synced transcript playback (tap-to-seek),
-action-item extraction, ask-AI-about-a-recording (RAG), custom summary templates,
-speaker naming, cross-recording search.
+Working: BLE record/sync/delete, auto-record on call (with battery-optimization
+exemption + auto-reconnect), transcription, diarization, summary, playback, OTA,
+**synced tap-to-seek transcript playback** (tap a line to jump there; the active
+line highlights as it plays), **per-recording Ask-AI** (grounded Q&A over the
+transcript), **full-text search** across transcripts, and **share/export** of the
+summary + timestamped transcript. Planned (see issues): custom summary templates,
+persistent speaker naming, word-level (WhisperX) highlighting, cross-recording RAG.
 
 ## License
 

@@ -11,8 +11,8 @@ android {
         applicationId = "chat.klas.openplaud"
         minSdk = 29
         targetSdk = 34
-        versionCode = 19
-        versionName = "0.19"
+        versionCode = 20
+        versionName = "0.20"
     }
 
     buildTypes {

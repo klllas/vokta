@@ -72,12 +72,23 @@ class Api(private val baseUrl: String, private val token: String) {
     val audioBase get() = baseUrl.trimEnd('/')
     val bearer get() = token
 
-    suspend fun listRecordings(): List<Recording> = withContext(Dispatchers.IO) {
-        client.newCall(req("/api/mobile/recordings?limit=100").build()).execute().use { r ->
+    suspend fun listRecordings(query: String = ""): List<Recording> = withContext(Dispatchers.IO) {
+        val q = if (query.isBlank()) "" else "&q=" + java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        client.newCall(req("/api/mobile/recordings?limit=100$q").build()).execute().use { r ->
             if (!r.isSuccessful) throw RuntimeException("HTTP ${r.code}")
             val arr = JSONArray(r.body!!.string())
             (0 until arr.length()).map { arr.getJSONObject(it).rec() }
         }
+    }
+
+    suspend fun ask(id: String, question: String): String = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("question", question).toString()
+            .toRequestBody("application/json".toMediaType())
+        client.newCall(req("/api/mobile/recordings/$id/ask").post(body).build())
+            .execute().use { r ->
+                if (!r.isSuccessful) throw RuntimeException("HTTP ${r.code}")
+                JSONObject(r.body!!.string()).optString("answer")
+            }
     }
 
     suspend fun get(id: String): Recording = withContext(Dispatchers.IO) {
