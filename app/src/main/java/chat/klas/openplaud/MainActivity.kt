@@ -1,0 +1,393 @@
+package chat.klas.openplaud
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import chat.klas.openplaud.pen.SyncManager
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val ctx = LocalContext.current
+            val dark = isSystemInDarkTheme()
+            val colors = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                    if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+                dark -> darkColorScheme(); else -> lightColorScheme()
+            }
+            MaterialTheme(colorScheme = colors) {
+                Surface(color = MaterialTheme.colorScheme.background) { App(this) }
+            }
+        }
+    }
+}
+
+fun appVersion(ctx: Context): String = try {
+    ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?"
+} catch (e: Exception) { "?" }
+
+private fun prefs(ctx: Context) = ctx.getSharedPreferences("openplaud", Context.MODE_PRIVATE)
+
+@Composable
+fun App(ctx: Context) {
+    val p = prefs(ctx)
+    var url by remember { mutableStateOf(p.getString("url", "") ?: "") }
+    var token by remember { mutableStateOf(p.getString("token", "") ?: "") }
+    var configured by remember { mutableStateOf(token.isNotBlank()) }
+    var selected by remember { mutableStateOf<Recording?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
+    val api = remember(url, token) { Api(url, token) }
+
+    when {
+        !configured -> SettingsScreen(ctx, url, token, firstRun = true, onSave = { u, t ->
+            p.edit().putString("url", u).putString("token", t).apply(); url = u; token = t; configured = true
+        }, onBack = {})
+        showSettings -> SettingsScreen(ctx, url, token, firstRun = false, onSave = { u, t ->
+            p.edit().putString("url", u).putString("token", t).apply(); url = u; token = t; showSettings = false
+        }, onBack = { showSettings = false })
+        selected != null -> DetailScreen(api, selected!!) { selected = null }
+        else -> ListScreen(api, onOpen = { selected = it }, onSettings = { showSettings = true })
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(ctx: Context, url0: String, token0: String, firstRun: Boolean,
+                   onSave: (String, String) -> Unit, onBack: () -> Unit) {
+    var url by remember { mutableStateOf(url0) }
+    var token by remember { mutableStateOf(token0) }
+    var autoRecord by remember { mutableStateOf(CallRecordService.running) }
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res.values.all { it }) { CallRecordService.start(ctx); autoRecord = true }
+        else android.widget.Toast.makeText(ctx, "Chybí oprávnění (telefon/Bluetooth/oznámení)", android.widget.Toast.LENGTH_LONG).show()
+    }
+    fun toggleAuto(on: Boolean) {
+        if (!on) { CallRecordService.stop(ctx); autoRecord = false; return }
+        val need = buildList {
+            add(Manifest.permission.READ_PHONE_STATE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) { add(Manifest.permission.BLUETOOTH_CONNECT); add(Manifest.permission.BLUETOOTH_SCAN) }
+        }
+        val missing = need.filter { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) { CallRecordService.start(ctx); autoRecord = true } else permLauncher.launch(missing.toTypedArray())
+    }
+
+    Scaffold(topBar = {
+        CenterAlignedTopAppBar(title = { Text(if (firstRun) "Vokta" else "Nastavení") },
+            navigationIcon = { if (!firstRun) IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "zpět") } })
+    }) { pad ->
+        Column(Modifier.padding(pad).padding(24.dp).fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+
+            if (!firstRun) {
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Automatické nahrávání hovorů", style = MaterialTheme.typography.titleMedium)
+                            Text(if (autoRecord) "Aktivní — zařízení musí být zapnuté a poblíž"
+                                 else "Nahraje každý hovor (odchozí i příchozí)",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = autoRecord, onCheckedChange = { toggleAuto(it) })
+                    }
+                }
+            }
+
+            Text("Připojení k serveru", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(url, { url = it }, label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(token, { token = it }, label = { Text("Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Button(onClick = { onSave(url.trim(), token.trim()) }, enabled = token.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(if (firstRun) "Uložit a pokračovat" else "Uložit") }
+
+            Spacer(Modifier.weight(1f))
+            Text("Vokta • verze ${appVersion(ctx)}", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var items by remember { mutableStateOf<List<Recording>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var update by remember { mutableStateOf<Api.Version?>(null) }
+    var updating by remember { mutableStateOf(false) }
+    var showSync by remember { mutableStateOf(false) }
+
+    fun reload() {
+        loading = true; error = null
+        scope.launch {
+            try { items = api.listRecordings() } catch (e: Exception) { error = e.message }
+            loading = false
+        }
+    }
+    LaunchedEffect(Unit) { reload(); update = Ota.check(ctx, api) }
+
+    Scaffold(
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = { Text("Vokta") },
+                actions = {
+                    IconButton(onClick = { reload() }) { Icon(Icons.Filled.Refresh, "obnovit") }
+                    IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "nastavení") }
+                }
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = {
+                    if (CallRecordService.running) {
+                        CallRecordService.syncNow(ctx)
+                        android.widget.Toast.makeText(ctx, "Synchronizuji na pozadí…", android.widget.Toast.LENGTH_SHORT).show()
+                        scope.launch { kotlinx.coroutines.delay(6000); reload() }
+                    } else showSync = true
+                },
+                icon = { Icon(Icons.Filled.Sync, null) }, text = { Text("Synchronizovat") }
+            )
+        }
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            update?.let { v ->
+                Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val tint = MaterialTheme.colorScheme.onTertiaryContainer
+                        if (updating) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = tint)
+                            Spacer(Modifier.width(12.dp)); Text("Stahuji ${v.name}…", Modifier.weight(1f), color = tint)
+                        } else {
+                            Icon(Icons.Filled.SystemUpdate, null, tint = tint); Spacer(Modifier.width(10.dp))
+                            Text("Nová verze ${v.name}", Modifier.weight(1f), color = tint)
+                            TextButton(onClick = {
+                                updating = true
+                                scope.launch {
+                                    try { Ota.downloadAndInstall(ctx, api, api.bearer) }
+                                    catch (e: Exception) { updating = false
+                                        android.widget.Toast.makeText(ctx, e.message ?: "chyba", android.widget.Toast.LENGTH_LONG).show() }
+                                }
+                            }) { Text("Aktualizovat") }
+                        }
+                    }
+                }
+            }
+            Box(Modifier.fillMaxSize()) {
+                when {
+                    loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    error != null -> Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Chyba: $error", color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(8.dp)); FilledTonalButton(onClick = { reload() }) { Text("Zkusit znovu") }
+                    }
+                    items.isEmpty() -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Outlined.GraphicEq, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(8.dp)); Text("Zatím žádné nahrávky", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                        items(items) { r -> RecordingRow(r) { onOpen(r) } }
+                    }
+                }
+            }
+        }
+    }
+    if (showSync) SyncSheet(ctx, api, onDone = { showSync = false; reload() })
+}
+
+@Composable
+fun RecordingRow(r: Recording, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(prettyTs(r), fontWeight = FontWeight.SemiBold) },
+        supportingContent = {
+            Column {
+                Text("${fmtDur(r.duration)} · ${r.numSpeakers} mluvčí" + if (r.summary != null) " · shrnutí ✓" else "",
+                    style = MaterialTheme.typography.bodySmall)
+                Text(r.transcript.take(60), style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        leadingContent = { Icon(Icons.Outlined.GraphicEq, null, tint = MaterialTheme.colorScheme.primary) },
+        trailingContent = {
+            if (!r.inMemory) Icon(Icons.Outlined.DeleteOutline, "smazáno", tint = MaterialTheme.colorScheme.error)
+            else if (r.reviewed) Icon(Icons.Filled.CheckCircle, "zkontrolováno", tint = MaterialTheme.colorScheme.primary)
+        },
+        modifier = Modifier.clickable(onClick = onClick)
+    )
+    HorizontalDivider()
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SyncSheet(ctx: Context, api: Api, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val logLines = remember { mutableStateListOf<String>() }
+    var running by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var started by remember { mutableStateOf(false) }
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res.values.all { it }) startSync(scope, ctx, api, logLines, { progress = it }, { running = it })
+        else logLines.add("Chybí oprávnění Bluetooth.")
+    }
+    fun begin() {
+        started = true; running = true; logLines.clear()
+        val need = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN) else arrayOf()
+        val missing = need.filter { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) permLauncher.launch(missing.toTypedArray())
+        else startSync(scope, ctx, api, logLines, { progress = it }, { running = it })
+    }
+
+    ModalBottomSheet(onDismissRequest = onDone) {
+        Column(Modifier.padding(24.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Synchronizace přes Bluetooth", style = MaterialTheme.typography.titleLarge)
+            Text("Stáhne nahrávky ze zařízení do aplikace a smaže je ze zařízení.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (running) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            if (logLines.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
+                Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
+                    logLines.takeLast(30).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            if (!started) Button(onClick = { begin() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Icon(Icons.Filled.Sync, null); Spacer(Modifier.width(8.dp)); Text("Spustit synchronizaci")
+            } else if (!running) FilledTonalButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Hotovo") }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+private fun startSync(scope: kotlinx.coroutines.CoroutineScope, ctx: Context, api: Api,
+    logLines: androidx.compose.runtime.snapshots.SnapshotStateList<String>,
+    setProgress: (Float) -> Unit, setRunning: (Boolean) -> Unit) {
+    scope.launch {
+        val res = SyncManager(ctx, api) { logLines.add(it) }.run(deleteAfter = true) { _, got, total ->
+            setProgress(if (total > 0) got.toFloat() / total else 0f)
+        }
+        logLines.add("Hotovo: ${res.synced} synchronizováno, ${res.failed} chyb.")
+        setRunning(false)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var rec by remember { mutableStateOf(rec0) }
+    var busy by remember { mutableStateOf(false) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    val player = remember { MediaPlayer() }
+    var playing by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose { runCatching { player.release() } } }
+
+    Scaffold(topBar = {
+        TopAppBar(title = { Text(prettyTs(rec)) },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "zpět") } })
+    }) { pad ->
+        Column(Modifier.padding(pad).padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("${fmtDur(rec.duration)} · ${rec.numSpeakers} mluvčí" + if (!rec.inMemory) " · SMAZÁNO Z PAMĚTI" else "",
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            OutlinedButton(onClick = {
+                if (playing) { player.pause(); playing = false }
+                else runCatching {
+                    player.reset(); player.setDataSource(rec.audioUrl(api))
+                    player.setOnPreparedListener { it.start(); playing = true }
+                    player.setOnCompletionListener { playing = false }; player.prepareAsync()
+                }.onFailure { toast = "přehrávání selhalo" }
+            }, modifier = Modifier.fillMaxWidth()) {
+                Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
+                Spacer(Modifier.width(8.dp)); Text(if (playing) "Pauza" else "Přehrát nahrávku")
+            }
+
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Shrnutí", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    if (rec.summary != null) Text(rec.summary!!, style = MaterialTheme.typography.bodyMedium)
+                    else Button(onClick = {
+                        busy = true
+                        scope.launch {
+                            try { rec = rec.copy(summary = api.summarize(rec.id)) }
+                            catch (e: Exception) { toast = "shrnutí selhalo: ${e.message}" }
+                            busy = false
+                        }
+                    }, enabled = !busy) {
+                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Vytvořit shrnutí")
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (rec.inMemory) FilledTonalButton(onClick = {
+                    scope.launch {
+                        try { api.setReviewed(rec.id, !rec.reviewed); rec = rec.copy(reviewed = !rec.reviewed) }
+                        catch (e: Exception) { toast = e.message }
+                    }
+                }) { Icon(Icons.Filled.Check, null); Spacer(Modifier.width(4.dp)); Text(if (rec.reviewed) "Zrušit" else "Ponechat") }
+                if (rec.inMemory) Button(colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        scope.launch {
+                            try { api.delete(rec.id); rec = rec.copy(inMemory = false); toast = "smazáno z paměti" }
+                            catch (e: Exception) { toast = e.message }
+                        }
+                    }) { Icon(Icons.Filled.DeleteOutline, null); Spacer(Modifier.width(4.dp)); Text("Smazat") }
+            }
+
+            HorizontalDivider()
+            Text("Přepis", style = MaterialTheme.typography.titleMedium)
+            Text(rec.transcript, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(40.dp))
+        }
+    }
+    toast?.let { LaunchedEffect(it) { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show(); toast = null } }
+}
+
+private fun Recording.audioUrl(api: Api) = "${api.audioBase}/api/mobile/audio/$id?token=${api.bearer}"
+private fun fmtDur(s: Int) = if (s >= 60) "${s / 60}:${(s % 60).toString().padStart(2, '0')}" else "${s}s"
+
+/** Display the recording's own local time — from the filename (Call-YYYYMMDDhhmmss,
+ *  which is the pen's clock), falling back to the UTC event timestamp converted to
+ *  the phone's local timezone. Fixes the previous UTC-shown-as-local offset. */
+private fun prettyTs(r: Recording): String {
+    Regex("(\\d{4})(\\d{2})(\\d{2})(\\d{2})(\\d{2})\\d{2}").find(r.filename ?: "")?.let { m ->
+        val (y, mo, d, h, mi) = m.destructured
+        return "${d.trimStart('0')}.${mo.trimStart('0')}. $h:$mi"
+    }
+    return try {
+        val z = java.time.OffsetDateTime.parse(r.timestamp).atZoneSameInstant(java.time.ZoneId.systemDefault())
+        "%d.%d. %02d:%02d".format(z.dayOfMonth, z.monthValue, z.hour, z.minute)
+    } catch (e: Exception) { r.timestamp.take(16) }
+}

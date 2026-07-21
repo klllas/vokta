@@ -1,0 +1,123 @@
+package chat.klas.openplaud
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+data class Recording(
+    val id: String,
+    val timestamp: String,
+    val duration: Int,
+    val numSpeakers: Int,
+    val direction: String,
+    val transcript: String,
+    val summary: String?,
+    val inMemory: Boolean,
+    val reviewed: Boolean,
+    val pii: List<String>,
+    val filename: String?
+)
+
+private fun JSONObject.rec() = Recording(
+    id = optString("id"),
+    timestamp = optString("timestamp"),
+    duration = optInt("duration"),
+    numSpeakers = optInt("num_speakers"),
+    direction = optString("direction"),
+    filename = if (isNull("filename")) null else optString("filename"),
+    transcript = optString("transcript"),
+    summary = if (isNull("summary")) null else optString("summary"),
+    inMemory = optBoolean("in_memory", true),
+    reviewed = optBoolean("reviewed", false),
+    pii = optJSONArray("pii")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+)
+
+class Api(private val baseUrl: String, private val token: String) {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .build()
+
+    private fun req(path: String) = Request.Builder()
+        .url(baseUrl.trimEnd('/') + path)
+        .header("Authorization", "Bearer $token")
+
+    val audioBase get() = baseUrl.trimEnd('/')
+    val bearer get() = token
+
+    suspend fun listRecordings(): List<Recording> = withContext(Dispatchers.IO) {
+        client.newCall(req("/api/mobile/recordings?limit=100").build()).execute().use { r ->
+            if (!r.isSuccessful) throw RuntimeException("HTTP ${r.code}")
+            val arr = JSONArray(r.body!!.string())
+            (0 until arr.length()).map { arr.getJSONObject(it).rec() }
+        }
+    }
+
+    suspend fun get(id: String): Recording = withContext(Dispatchers.IO) {
+        client.newCall(req("/api/mobile/recordings/$id").build()).execute().use { r ->
+            if (!r.isSuccessful) throw RuntimeException("HTTP ${r.code}")
+            JSONObject(r.body!!.string()).rec()
+        }
+    }
+
+    suspend fun summarize(id: String): String = withContext(Dispatchers.IO) {
+        val empty = "".toRequestBody()
+        client.newCall(req("/api/mobile/recordings/$id/summarize").post(empty).build())
+            .execute().use { r ->
+                if (!r.isSuccessful) throw RuntimeException("HTTP ${r.code}")
+                JSONObject(r.body!!.string()).optString("summary")
+            }
+    }
+
+    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        client.newCall(req("/api/mobile/recordings/$id").delete().build()).execute().use { r ->
+            if (!r.isSuccessful) throw RuntimeException("HTTP ${r.code}")
+        }
+        Unit
+    }
+
+    suspend fun setReviewed(id: String, reviewed: Boolean) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("reviewed", reviewed).toString()
+            .toRequestBody("application/json".toMediaType())
+        client.newCall(req("/api/mobile/recordings/$id/review").post(body).build())
+            .execute().use { r -> if (!r.isSuccessful) throw RuntimeException("HTTP ${r.code}") }
+        Unit
+    }
+
+    suspend fun uploadRecording(filename: String, mp3: ByteArray): Boolean = withContext(Dispatchers.IO) {
+        val body = mp3.toRequestBody("audio/mpeg".toMediaType())
+        val r = Request.Builder().url(baseUrl.trimEnd('/') + "/api/mobile/upload")
+            .header("Authorization", "Bearer $token").header("X-Filename", filename)
+            .post(body).build()
+        client.newCall(r).execute().use { it.isSuccessful }
+    }
+
+    suspend fun uploadLog(text: String): Boolean = withContext(Dispatchers.IO) {
+        val body = text.toRequestBody("text/plain".toMediaType())
+        val r = Request.Builder().url(baseUrl.trimEnd('/') + "/api/mobile/log")
+            .header("Authorization", "Bearer $token").post(body).build()
+        client.newCall(r).execute().use { it.isSuccessful }
+    }
+
+    data class Version(val code: Int, val name: String, val notes: String)
+    suspend fun latestVersion(): Version = withContext(Dispatchers.IO) {
+        client.newCall(req("/api/mobile/version").build()).execute().use { r ->
+            val o = JSONObject(r.body!!.string())
+            Version(o.optInt("versionCode"), o.optString("versionName"), o.optString("notes"))
+        }
+    }
+    val apkUrl get() = "$audioBase/api/mobile/apk"
+
+    suspend fun ping(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            client.newCall(req("/api/mobile/recordings?limit=1").build()).execute()
+                .use { it.isSuccessful }
+        } catch (e: Exception) { false }
+    }
+}
