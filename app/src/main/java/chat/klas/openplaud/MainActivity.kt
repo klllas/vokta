@@ -12,6 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,6 +58,20 @@ fun appVersion(ctx: Context): String = try {
 
 private fun prefs(ctx: Context) = ctx.getSharedPreferences("openplaud", Context.MODE_PRIVATE)
 
+/** Ask Android to exempt the app from battery optimization so the foreground call-
+ *  recording service isn't killed in the background. No-op if already exempt. */
+private fun askBatteryExemption(ctx: Context) {
+    runCatching {
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(ctx.packageName)) {
+            ctx.startActivity(android.content.Intent(
+                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                android.net.Uri.parse("package:${ctx.packageName}")
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
 @Composable
 fun App(ctx: Context) {
     val p = prefs(ctx)
@@ -87,7 +103,7 @@ fun SettingsScreen(ctx: Context, url0: String, token0: String, firstRun: Boolean
     var autoRecord by remember { mutableStateOf(CallRecordService.running) }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-        if (res.values.all { it }) { CallRecordService.start(ctx); autoRecord = true }
+        if (res.values.all { it }) { CallRecordService.start(ctx); autoRecord = true; askBatteryExemption(ctx) }
         else android.widget.Toast.makeText(ctx, "Chybí oprávnění (telefon/Bluetooth/oznámení)", android.widget.Toast.LENGTH_LONG).show()
     }
     fun toggleAuto(on: Boolean) {
@@ -98,7 +114,7 @@ fun SettingsScreen(ctx: Context, url0: String, token0: String, firstRun: Boolean
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) { add(Manifest.permission.BLUETOOTH_CONNECT); add(Manifest.permission.BLUETOOTH_SCAN) }
         }
         val missing = need.filter { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) { CallRecordService.start(ctx); autoRecord = true } else permLauncher.launch(missing.toTypedArray())
+        if (missing.isEmpty()) { CallRecordService.start(ctx); autoRecord = true; askBatteryExemption(ctx) } else permLauncher.launch(missing.toTypedArray())
     }
 
     Scaffold(topBar = {
@@ -309,7 +325,36 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
     var toast by remember { mutableStateOf<String?>(null) }
     val player = remember { MediaPlayer() }
     var playing by remember { mutableStateOf(false) }
+    var prepared by remember { mutableStateOf(false) }
+    var posMs by remember { mutableStateOf(0) }
     DisposableEffect(Unit) { onDispose { runCatching { player.release() } } }
+
+    // Lazily fetch the full recording (with per-line segment timings) for tap-to-seek.
+    LaunchedEffect(rec0.id) {
+        runCatching { api.get(rec0.id) }.onSuccess { if (it.segments != null) rec = it }
+    }
+    // Follow playback position so the active line stays highlighted.
+    LaunchedEffect(playing) {
+        while (playing) {
+            posMs = runCatching { player.currentPosition }.getOrDefault(posMs)
+            kotlinx.coroutines.delay(200)
+        }
+    }
+
+    fun preparedThen(action: () -> Unit) {
+        if (prepared) { action(); return }
+        runCatching {
+            player.reset(); player.setDataSource(rec.audioUrl(api))
+            player.setOnPreparedListener { prepared = true; action() }
+            player.setOnCompletionListener { playing = false }
+            player.prepareAsync()
+        }.onFailure { toast = "přehrávání selhalo" }
+    }
+    fun togglePlay() {
+        if (playing) { player.pause(); playing = false }
+        else preparedThen { player.start(); playing = true }
+    }
+    fun seekTo(ms: Int) = preparedThen { player.seekTo(ms); player.start(); playing = true; posMs = ms }
 
     Scaffold(topBar = {
         TopAppBar(title = { Text(prettyTs(rec)) },
@@ -320,14 +365,7 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
             Text("${fmtDur(rec.duration)} · ${rec.numSpeakers} mluvčí" + if (!rec.inMemory) " · SMAZÁNO Z PAMĚTI" else "",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-            OutlinedButton(onClick = {
-                if (playing) { player.pause(); playing = false }
-                else runCatching {
-                    player.reset(); player.setDataSource(rec.audioUrl(api))
-                    player.setOnPreparedListener { it.start(); playing = true }
-                    player.setOnCompletionListener { playing = false }; player.prepareAsync()
-                }.onFailure { toast = "přehrávání selhalo" }
-            }, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { togglePlay() }, modifier = Modifier.fillMaxWidth()) {
                 Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
                 Spacer(Modifier.width(8.dp)); Text(if (playing) "Pauza" else "Přehrát nahrávku")
             }
@@ -367,12 +405,53 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
             }
 
             HorizontalDivider()
-            Text("Přepis", style = MaterialTheme.typography.titleMedium)
-            Text(rec.transcript, style = MaterialTheme.typography.bodyMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Přepis", style = MaterialTheme.typography.titleMedium)
+                val segs = rec.segments
+                if (!segs.isNullOrEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("(klepnutím přehrát od místa)", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            val segs = rec.segments
+            if (!segs.isNullOrEmpty()) {
+                val posSec = posMs / 1000.0
+                val activeIdx = if (playing) segs.indexOfLast { posSec >= it.start } else -1
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    segs.forEachIndexed { i, s ->
+                        val active = i == activeIdx
+                        Surface(
+                            onClick = { seekTo((s.start * 1000).toInt()) },
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(Modifier.padding(vertical = 6.dp, horizontal = 8.dp)) {
+                                Text(fmtClock(s.start), style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(42.dp))
+                                Text(
+                                    (if (s.speaker != null) "[${s.speaker}] " else "") + s.text.trim(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(rec.transcript, style = MaterialTheme.typography.bodyMedium)
+            }
             Spacer(Modifier.height(40.dp))
         }
     }
     toast?.let { LaunchedEffect(it) { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show(); toast = null } }
+}
+
+private fun fmtClock(sec: Double): String {
+    val t = sec.toInt(); return "%d:%02d".format(t / 60, t % 60)
 }
 
 private fun Recording.audioUrl(api: Api) = "${api.audioBase}/api/mobile/audio/$id?token=${api.bearer}"

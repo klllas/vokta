@@ -68,7 +68,25 @@ class CallRecordService : Service() {
         api = Api(url, token)
         ble = PenBle(this) { log(it) }
         scope.launch { ensureConnected() }
+        startWatchdog()
         registerCallListener()
+    }
+
+    /** Keep the BLE link alive: if the device drops off (out of range, sleep), quietly
+     *  reconnect so the next call is captured. Runs while not actively recording. */
+    private fun startWatchdog() = scope.launch {
+        while (true) {
+            kotlinx.coroutines.delay(30_000)
+            if (!recording && ble?.isConnected != true) {
+                runCatching { ensureConnected() }
+            }
+        }
+    }
+
+    // If the user swipes the app away, keep the recorder service alive by re-requesting start.
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        runCatching { start(applicationContext) }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

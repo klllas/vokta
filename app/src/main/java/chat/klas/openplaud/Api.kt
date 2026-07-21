@@ -10,6 +10,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+/** One transcript line with its time offsets (seconds) — powers tap-to-seek playback. */
+data class Segment(
+    val start: Double,
+    val end: Double,
+    val text: String,
+    val speaker: String?
+)
+
 data class Recording(
     val id: String,
     val timestamp: String,
@@ -21,7 +29,8 @@ data class Recording(
     val inMemory: Boolean,
     val reviewed: Boolean,
     val pii: List<String>,
-    val filename: String?
+    val filename: String?,
+    val segments: List<Segment>? = null
 )
 
 private fun JSONObject.rec() = Recording(
@@ -35,7 +44,19 @@ private fun JSONObject.rec() = Recording(
     summary = if (isNull("summary")) null else optString("summary"),
     inMemory = optBoolean("in_memory", true),
     reviewed = optBoolean("reviewed", false),
-    pii = optJSONArray("pii")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+    pii = optJSONArray("pii")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+    segments = optJSONArray("segments")?.let { a ->
+        (0 until a.length()).mapNotNull { i ->
+            a.optJSONObject(i)?.let { s ->
+                Segment(
+                    start = s.optDouble("start", 0.0),
+                    end = s.optDouble("end", 0.0),
+                    text = s.optString("text"),
+                    speaker = if (s.isNull("speaker")) null else s.optString("speaker")
+                )
+            }
+        }
+    }
 )
 
 class Api(private val baseUrl: String, private val token: String) {
