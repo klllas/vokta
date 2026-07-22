@@ -349,19 +349,6 @@ private fun fmtAgo(ms: Long): String {
     return when { m < 1 -> "právě teď"; m < 60 -> "před $m min"; else -> "před ${m / 60} h" }
 }
 
-/** Small rounded status chip. `active` = filled/primary look, else muted. */
-@Composable
-fun StatusChip(text: String, active: Boolean) {
-    Surface(
-        color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(50)
-    ) {
-        Text(text, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
 @Composable
 fun RecordingRow(r: Recording, onClick: () -> Unit) {
     ListItem(
@@ -371,7 +358,6 @@ fun RecordingRow(r: Recording, onClick: () -> Unit) {
                 Text(buildString {
                     append("${fmtDur(r.duration)} · ${r.numSpeakers} mluvčí")
                     if (r.summary != null) append(" · shrnutí ✓")
-                    if (!r.inMemory) append(" · 📦 mimo paměť")
                 }, style = MaterialTheme.typography.bodySmall)
                 Text(r.transcript.take(60), style = MaterialTheme.typography.bodySmall, maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -499,11 +485,6 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("${fmtDur(rec.duration)} · ${rec.numSpeakers} mluvčí",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatusChip("☁️ V úložišti", true)
-                if (rec.inMemory) StatusChip("🧠 V paměti", true)
-                else StatusChip("📦 Mimo paměť", false)
-            }
 
             OutlinedButton(onClick = { togglePlay() }, enabled = !preparing, modifier = Modifier.fillMaxWidth()) {
                 if (preparing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -571,15 +552,15 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
                     }) { Icon(Icons.Filled.Check, null); Spacer(Modifier.width(4.dp)); Text(if (rec.reviewed) "Zrušit" else "Ponechat") }
                     OutlinedButton(onClick = {
                         scope.launch {
-                            try { api.delete(rec.id); rec = rec.copy(inMemory = false); toast = "odebráno z paměti" }
+                            try { api.delete(rec.id); rec = rec.copy(inMemory = false); toast = "asistent tuto nahrávku už nezná" }
                             catch (e: Exception) { toast = e.message }
                         }
-                    }) { Icon(Icons.Filled.DeleteOutline, null); Spacer(Modifier.width(4.dp)); Text("Odebrat z paměti") }
+                    }) { Icon(Icons.Filled.VisibilityOff, null); Spacer(Modifier.width(4.dp)); Text("Skrýt před asistentem") }
                 }
-                Text("Odebráním se nahrávka vyřadí z paměti asistenta. Zvuk i přepis zůstávají uložené v cloudu.",
+                Text("Asistent přestane tuto nahrávku používat ve svých znalostech (shrnutí, briefingy). Zvuk i přepis zůstávají uložené.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                Text("Tato nahrávka je archivovaná — uložená v cloudu, ale mimo paměť asistenta.",
+                Text("Asistent tuto nahrávku nepoužívá ve svých znalostech. Zvuk i přepis jsou stále uložené.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
