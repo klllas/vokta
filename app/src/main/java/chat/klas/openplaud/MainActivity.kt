@@ -329,24 +329,12 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
                 Text(info, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 val mode = modeOf(deviceMode)
+                // Ask the device for its switch position shortly after connecting.
+                LaunchedEffect(connected) { if (connected) CallRecordService.refreshStatus(ctx) }
                 if (connected && !manualRec) {
-                    if (mode != null) {
-                        Text("Režim přepínače: $mode", style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        // One-time calibration: send a reading from each switch position to the server.
-                        Text("Kalibrace režimu — přepni fyzický přepínač a klepni na odpovídající tlačítko:",
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                CallRecordService.calibrate(ctx, "schuzka")
-                                android.widget.Toast.makeText(ctx, "Odesláno: schůzka", android.widget.Toast.LENGTH_SHORT).show()
-                            }, modifier = Modifier.weight(1f)) { Text("Uložit: schůzka") }
-                            OutlinedButton(onClick = {
-                                CallRecordService.calibrate(ctx, "hovor")
-                                android.widget.Toast.makeText(ctx, "Odesláno: hovor", android.widget.Toast.LENGTH_SHORT).show()
-                            }, modifier = Modifier.weight(1f)) { Text("Uložit: hovor") }
-                        }
-                    }
+                    val icon = when (mode) { MODE_MEETING -> "👥"; MODE_CALL -> "📞"; else -> "" }
+                    Text("Režim přepínače: " + (mode?.let { "$icon $it" } ?: "zjišťuji…"),
+                        style = MaterialTheme.typography.bodyMedium)
                 }
 
                 val callMode = mode == MODE_CALL
@@ -371,11 +359,11 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
 const val MODE_MEETING = "Schůzka"
 const val MODE_CALL = "Hovor"
 
-/** Maps the device's 0x0f status/mode byte to the physical switch position.
- *  Returns null until the mapping is calibrated (we need one reading per switch
- *  position to know which value is which — see the "stav:" calibration readout). */
+/** Maps the device's 0x0f switch byte (payload[3]) to the physical slide-switch
+ *  position. Calibrated: 0x02 = meeting, 0x01 = call. null = not yet read. */
 private fun modeOf(mode: Int): String? = when (mode) {
-    // TODO(calibration): e.g. 1 -> MODE_MEETING, 2 -> MODE_CALL
+    2 -> MODE_MEETING
+    1 -> MODE_CALL
     else -> null
 }
 

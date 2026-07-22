@@ -82,7 +82,7 @@ class CallRecordService : Service() {
         val url = p.getString("url", "") ?: ""; val token = p.getString("token", "") ?: ""
         api = Api(url, token)
         ble = PenBle(this) { log(it) }
-        scope.launch { ensureConnected() }
+        scope.launch { if (ensureConnected()) runCatching { pollStatus() } }
         startWatchdog()
         registerCallListener()
     }
