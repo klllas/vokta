@@ -289,6 +289,8 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
     var manualRec by remember { mutableStateOf(false) }
     var manualStart by remember { mutableStateOf(0L) }
     var lastSync by remember { mutableStateOf(0L) }
+    var deviceMode by remember { mutableStateOf(-1) }
+    var statusRaw by remember { mutableStateOf("") }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -296,6 +298,7 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
             battery = CallRecordService.battery; syncing = CallRecordService.syncing
             manualRec = CallRecordService.manualRecording; manualStart = CallRecordService.manualStartEpoch
             lastSync = CallRecordService.lastSyncEpoch; now = System.currentTimeMillis()
+            deviceMode = CallRecordService.deviceMode; statusRaw = CallRecordService.statusRaw
             kotlinx.coroutines.delay(1000)
         }
     }
@@ -326,9 +329,23 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
                 }
                 Text(info, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
+                val mode = modeOf(deviceMode)
+                if (connected && !manualRec) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Režim přepínače: " + (mode ?: "zjišťuji…"),
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { CallRecordService.refreshStatus(ctx) }) { Text("Zjistit") }
+                    }
+                    // Calibration readout — remove once the mode byte is decoded.
+                    if (mode == null && statusRaw.isNotEmpty())
+                        Text("stav: $statusRaw", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                val callMode = mode == MODE_CALL
                 Button(
                     onClick = { CallRecordService.toggleRecord(ctx) },
-                    enabled = connected || manualRec,
+                    enabled = (connected || manualRec) && !callMode,
                     colors = if (manualRec) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -336,9 +353,23 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Text(if (manualRec) "Zastavit nahrávání" else "Nahrát schůzku")
                 }
+                if (callMode && !manualRec)
+                    Text("Přepínač je na „hovor\" — přepni ho na „schůzku\" pro nahrávání schůzky.",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
         }
     }
+}
+
+const val MODE_MEETING = "Schůzka"
+const val MODE_CALL = "Hovor"
+
+/** Maps the device's 0x0f status/mode byte to the physical switch position.
+ *  Returns null until the mapping is calibrated (we need one reading per switch
+ *  position to know which value is which — see the "stav:" calibration readout). */
+private fun modeOf(mode: Int): String? = when (mode) {
+    // TODO(calibration): e.g. 1 -> MODE_MEETING, 2 -> MODE_CALL
+    else -> null
 }
 
 private fun fmtElapsed(ms: Long): String {

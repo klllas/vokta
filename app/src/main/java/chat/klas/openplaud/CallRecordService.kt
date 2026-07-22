@@ -30,12 +30,14 @@ class CallRecordService : Service() {
         const val ALERT_CHANNEL = "openplaud_alerts"
         const val ACTION_SYNC = "chat.klas.openplaud.SYNC"
         const val ACTION_REC_TOGGLE = "chat.klas.openplaud.REC_TOGGLE"
+        const val ACTION_POLL_STATUS = "chat.klas.openplaud.POLL_STATUS"
         // Live state observed by the UI dashboard.
         @Volatile var running = false
         @Volatile var syncing = false
         @Volatile var connected = false
         @Volatile var battery = -1          // -1 = unknown
-        @Volatile var deviceMode = -1
+        @Volatile var deviceMode = -1       // raw switch/mode byte from 0x0f status
+        @Volatile var statusRaw = ""        // full 0x0f payload hex (for mode calibration)
         @Volatile var manualRecording = false
         @Volatile var manualStartEpoch = 0L
         @Volatile var lastSyncEpoch = 0L
@@ -46,6 +48,7 @@ class CallRecordService : Service() {
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, CallRecordService::class.java)) }
         fun syncNow(ctx: Context) { ctx.startService(Intent(ctx, CallRecordService::class.java).setAction(ACTION_SYNC)) }
         fun toggleRecord(ctx: Context) { ctx.startService(Intent(ctx, CallRecordService::class.java).setAction(ACTION_REC_TOGGLE)) }
+        fun refreshStatus(ctx: Context) { ctx.startService(Intent(ctx, CallRecordService::class.java).setAction(ACTION_POLL_STATUS)) }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -97,8 +100,10 @@ class CallRecordService : Service() {
     private var lowBattWarned = false
     private suspend fun pollStatus() {
         val s = ble?.status() ?: return
+        statusRaw = s.raw.joinToString("") { "%02x".format(it) }
+        deviceMode = s.mode
         if (s.battery in 0..100) {
-            battery = s.battery; deviceMode = s.mode
+            battery = s.battery
             if (s.battery in 1..20 && !lowBattWarned) {
                 lowBattWarned = true
                 alert("Slabá baterie diktafonu", "Zbývá $battery % — nabij zařízení, ať v noci nezhasne.")
@@ -118,6 +123,7 @@ class CallRecordService : Service() {
                 note("Synchronizuji…"); syncAfterCall(); note("Sleduji hovory…")
             }
             ACTION_REC_TOGGLE -> scope.launch { toggleManualRecord() }
+            ACTION_POLL_STATUS -> if (!recording) scope.launch { if (ensureConnected()) runCatching { pollStatus() } }
         }
         return START_STICKY
     }
