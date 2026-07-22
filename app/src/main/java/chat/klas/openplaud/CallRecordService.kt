@@ -31,6 +31,7 @@ class CallRecordService : Service() {
         const val ACTION_SYNC = "chat.klas.openplaud.SYNC"
         const val ACTION_REC_TOGGLE = "chat.klas.openplaud.REC_TOGGLE"
         const val ACTION_POLL_STATUS = "chat.klas.openplaud.POLL_STATUS"
+        const val ACTION_CALIB = "chat.klas.openplaud.CALIB"
         // Live state observed by the UI dashboard.
         @Volatile var running = false
         @Volatile var syncing = false
@@ -49,6 +50,7 @@ class CallRecordService : Service() {
         fun syncNow(ctx: Context) { ctx.startService(Intent(ctx, CallRecordService::class.java).setAction(ACTION_SYNC)) }
         fun toggleRecord(ctx: Context) { ctx.startService(Intent(ctx, CallRecordService::class.java).setAction(ACTION_REC_TOGGLE)) }
         fun refreshStatus(ctx: Context) { ctx.startService(Intent(ctx, CallRecordService::class.java).setAction(ACTION_POLL_STATUS)) }
+        fun calibrate(ctx: Context, label: String) { ctx.startService(Intent(ctx, CallRecordService::class.java).setAction(ACTION_CALIB).putExtra("label", label)) }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -124,6 +126,16 @@ class CallRecordService : Service() {
             }
             ACTION_REC_TOGGLE -> scope.launch { toggleManualRecord() }
             ACTION_POLL_STATUS -> if (!recording) scope.launch { if (ensureConnected()) runCatching { pollStatus() } }
+            ACTION_CALIB -> if (!recording) {
+                val label = intent.getStringExtra("label") ?: "?"
+                scope.launch {
+                    if (ensureConnected()) {
+                        runCatching { pollStatus() }
+                        api?.uploadCalib("switch=$label raw=$statusRaw battery=$battery modeByte=$deviceMode")
+                        note("Kalibrace odeslána: $label")
+                    } else note("Zařízení není připojeno")
+                }
+            }
         }
         return START_STICKY
     }

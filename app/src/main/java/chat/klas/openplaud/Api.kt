@@ -137,6 +137,13 @@ class Api(private val baseUrl: String, private val token: String) {
         client.newCall(r).execute().use { it.isSuccessful }
     }
 
+    suspend fun uploadCalib(text: String): Boolean = withContext(Dispatchers.IO) {
+        val body = text.toRequestBody("text/plain".toMediaType())
+        val r = Request.Builder().url(baseUrl.trimEnd('/') + "/api/mobile/calib")
+            .header("Authorization", "Bearer $token").post(body).build()
+        client.newCall(r).execute().use { it.isSuccessful }
+    }
+
     data class Version(val code: Int, val name: String, val notes: String)
     suspend fun latestVersion(): Version = withContext(Dispatchers.IO) {
         client.newCall(req("/api/mobile/version").build()).execute().use { r ->

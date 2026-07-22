@@ -290,7 +290,6 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
     var manualStart by remember { mutableStateOf(0L) }
     var lastSync by remember { mutableStateOf(0L) }
     var deviceMode by remember { mutableStateOf(-1) }
-    var statusRaw by remember { mutableStateOf("") }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -298,7 +297,7 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
             battery = CallRecordService.battery; syncing = CallRecordService.syncing
             manualRec = CallRecordService.manualRecording; manualStart = CallRecordService.manualStartEpoch
             lastSync = CallRecordService.lastSyncEpoch; now = System.currentTimeMillis()
-            deviceMode = CallRecordService.deviceMode; statusRaw = CallRecordService.statusRaw
+            deviceMode = CallRecordService.deviceMode
             kotlinx.coroutines.delay(1000)
         }
     }
@@ -331,15 +330,23 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
 
                 val mode = modeOf(deviceMode)
                 if (connected && !manualRec) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Režim přepínače: " + (mode ?: "zjišťuji…"),
-                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = { CallRecordService.refreshStatus(ctx) }) { Text("Zjistit") }
+                    if (mode != null) {
+                        Text("Režim přepínače: $mode", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        // One-time calibration: send a reading from each switch position to the server.
+                        Text("Kalibrace režimu — přepni fyzický přepínač a klepni na odpovídající tlačítko:",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                CallRecordService.calibrate(ctx, "schuzka")
+                                android.widget.Toast.makeText(ctx, "Odesláno: schůzka", android.widget.Toast.LENGTH_SHORT).show()
+                            }, modifier = Modifier.weight(1f)) { Text("Uložit: schůzka") }
+                            OutlinedButton(onClick = {
+                                CallRecordService.calibrate(ctx, "hovor")
+                                android.widget.Toast.makeText(ctx, "Odesláno: hovor", android.widget.Toast.LENGTH_SHORT).show()
+                            }, modifier = Modifier.weight(1f)) { Text("Uložit: hovor") }
+                        }
                     }
-                    // Calibration readout — remove once the mode byte is decoded.
-                    if (mode == null && statusRaw.isNotEmpty())
-                        Text("stav: $statusRaw", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
                 val callMode = mode == MODE_CALL
