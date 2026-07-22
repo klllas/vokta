@@ -103,6 +103,7 @@ fun SettingsScreen(ctx: Context, url0: String, token0: String, firstRun: Boolean
     var url by remember { mutableStateOf(url0) }
     var token by remember { mutableStateOf(token0) }
     var autoRecord by remember { mutableStateOf(CallRecordService.running) }
+    val scope = rememberCoroutineScope()
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res.values.all { it }) { CallRecordService.start(ctx); autoRecord = true; askBatteryExemption(ctx) }
@@ -146,6 +147,21 @@ fun SettingsScreen(ctx: Context, url0: String, token0: String, firstRun: Boolean
             Button(onClick = { onSave(url.trim(), token.trim()) }, enabled = token.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(if (firstRun) "Uložit a pokračovat" else "Uložit") }
 
+            if (!firstRun) OutlinedButton(onClick = {
+                scope.launch {
+                    val a = Api(url.trim(), token.trim())
+                    val v = Ota.check(ctx, a)
+                    when {
+                        v == null -> android.widget.Toast.makeText(ctx, "Máš nejnovější verzi.", android.widget.Toast.LENGTH_SHORT).show()
+                        Ota.startBackgroundDownload(ctx, a, token.trim()) ->
+                            android.widget.Toast.makeText(ctx, "Stahuji ${v.name} na pozadí — instalace se spustí sama.", android.widget.Toast.LENGTH_LONG).show()
+                        else -> android.widget.Toast.makeText(ctx, "Povol instalaci aplikací a zkus znovu.", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.SystemUpdate, null); Spacer(Modifier.width(8.dp)); Text("Zkontrolovat aktualizace")
+            }
+
             Spacer(Modifier.weight(1f))
             Text("Vokta • verze ${appVersion(ctx)}", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
@@ -173,7 +189,14 @@ fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
             loading = false
         }
     }
-    LaunchedEffect(Unit) { update = Ota.check(ctx, api) }
+    // Auto-check for updates on open and periodically, so a new version surfaces
+    // without reopening the app. The Refresh button also forces an immediate check.
+    LaunchedEffect(Unit) {
+        while (true) {
+            if (update == null && !updating) update = Ota.check(ctx, api)
+            kotlinx.coroutines.delay(60_000)
+        }
+    }
     // Load on mount and re-search (debounced) as the query changes.
     LaunchedEffect(query) { if (query.isNotEmpty()) kotlinx.coroutines.delay(350); reload() }
 
@@ -182,7 +205,9 @@ fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
             CenterAlignedTopAppBar(
                 title = { Text("Vokta") },
                 actions = {
-                    IconButton(onClick = { reload() }) { Icon(Icons.Filled.Refresh, "obnovit") }
+                    IconButton(onClick = { reload(); scope.launch { update = Ota.check(ctx, api) } }) {
+                        Icon(Icons.Filled.Refresh, "obnovit")
+                    }
                     IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "nastavení") }
                 }
             )
@@ -205,19 +230,18 @@ fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
                 Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         val tint = MaterialTheme.colorScheme.onTertiaryContainer
+                        Icon(Icons.Filled.SystemUpdate, null, tint = tint); Spacer(Modifier.width(10.dp))
                         if (updating) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = tint)
-                            Spacer(Modifier.width(12.dp)); Text("Stahuji ${v.name}…", Modifier.weight(1f), color = tint)
+                            Text("Stahuji ${v.name} na pozadí — instalace se spustí sama. Můžeš přepnout aplikaci.",
+                                Modifier.weight(1f), color = tint, style = MaterialTheme.typography.bodySmall)
                         } else {
-                            Icon(Icons.Filled.SystemUpdate, null, tint = tint); Spacer(Modifier.width(10.dp))
                             Text("Nová verze ${v.name}", Modifier.weight(1f), color = tint)
                             TextButton(onClick = {
-                                updating = true
-                                scope.launch {
-                                    try { Ota.downloadAndInstall(ctx, api, api.bearer) }
-                                    catch (e: Exception) { updating = false
-                                        android.widget.Toast.makeText(ctx, e.message ?: "chyba", android.widget.Toast.LENGTH_LONG).show() }
-                                }
+                                val ok = Ota.startBackgroundDownload(ctx, api, api.bearer)
+                                if (ok) {
+                                    updating = true
+                                    android.widget.Toast.makeText(ctx, "Stahuji na pozadí — po dokončení se spustí instalace.", android.widget.Toast.LENGTH_LONG).show()
+                                } else android.widget.Toast.makeText(ctx, "Povol instalaci aplikací a klepni znovu.", android.widget.Toast.LENGTH_LONG).show()
                             }) { Text("Aktualizovat") }
                         }
                     }
@@ -325,22 +349,38 @@ private fun fmtAgo(ms: Long): String {
     return when { m < 1 -> "právě teď"; m < 60 -> "před $m min"; else -> "před ${m / 60} h" }
 }
 
+/** Small rounded status chip. `active` = filled/primary look, else muted. */
+@Composable
+fun StatusChip(text: String, active: Boolean) {
+    Surface(
+        color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(50)
+    ) {
+        Text(text, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @Composable
 fun RecordingRow(r: Recording, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(prettyTs(r), fontWeight = FontWeight.SemiBold) },
         supportingContent = {
             Column {
-                Text("${fmtDur(r.duration)} · ${r.numSpeakers} mluvčí" + if (r.summary != null) " · shrnutí ✓" else "",
-                    style = MaterialTheme.typography.bodySmall)
+                Text(buildString {
+                    append("${fmtDur(r.duration)} · ${r.numSpeakers} mluvčí")
+                    if (r.summary != null) append(" · shrnutí ✓")
+                    if (!r.inMemory) append(" · 📦 mimo paměť")
+                }, style = MaterialTheme.typography.bodySmall)
                 Text(r.transcript.take(60), style = MaterialTheme.typography.bodySmall, maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         leadingContent = { Icon(Icons.Outlined.GraphicEq, null, tint = MaterialTheme.colorScheme.primary) },
         trailingContent = {
-            if (!r.inMemory) Icon(Icons.Outlined.DeleteOutline, "smazáno", tint = MaterialTheme.colorScheme.error)
-            else if (r.reviewed) Icon(Icons.Filled.CheckCircle, "zkontrolováno", tint = MaterialTheme.colorScheme.primary)
+            // All listed recordings live in the cloud; the trailing mark only flags "kept/reviewed".
+            if (r.reviewed) Icon(Icons.Filled.CheckCircle, "ponecháno", tint = MaterialTheme.colorScheme.primary)
         },
         modifier = Modifier.clickable(onClick = onClick)
     )
@@ -457,8 +497,13 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
     }) { pad ->
         Column(Modifier.padding(pad).padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("${fmtDur(rec.duration)} · ${rec.numSpeakers} mluvčí" + if (!rec.inMemory) " · SMAZÁNO Z PAMĚTI" else "",
+            Text("${fmtDur(rec.duration)} · ${rec.numSpeakers} mluvčí",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusChip("☁️ V úložišti", true)
+                if (rec.inMemory) StatusChip("🧠 V paměti", true)
+                else StatusChip("📦 Mimo paměť", false)
+            }
 
             OutlinedButton(onClick = { togglePlay() }, enabled = !preparing, modifier = Modifier.fillMaxWidth()) {
                 if (preparing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -516,20 +561,26 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (rec.inMemory) FilledTonalButton(onClick = {
-                    scope.launch {
-                        try { api.setReviewed(rec.id, !rec.reviewed); rec = rec.copy(reviewed = !rec.reviewed) }
-                        catch (e: Exception) { toast = e.message }
-                    }
-                }) { Icon(Icons.Filled.Check, null); Spacer(Modifier.width(4.dp)); Text(if (rec.reviewed) "Zrušit" else "Ponechat") }
-                if (rec.inMemory) Button(colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    onClick = {
+            if (rec.inMemory) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilledTonalButton(onClick = {
                         scope.launch {
-                            try { api.delete(rec.id); rec = rec.copy(inMemory = false); toast = "smazáno z paměti" }
+                            try { api.setReviewed(rec.id, !rec.reviewed); rec = rec.copy(reviewed = !rec.reviewed) }
                             catch (e: Exception) { toast = e.message }
                         }
-                    }) { Icon(Icons.Filled.DeleteOutline, null); Spacer(Modifier.width(4.dp)); Text("Smazat") }
+                    }) { Icon(Icons.Filled.Check, null); Spacer(Modifier.width(4.dp)); Text(if (rec.reviewed) "Zrušit" else "Ponechat") }
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            try { api.delete(rec.id); rec = rec.copy(inMemory = false); toast = "odebráno z paměti" }
+                            catch (e: Exception) { toast = e.message }
+                        }
+                    }) { Icon(Icons.Filled.DeleteOutline, null); Spacer(Modifier.width(4.dp)); Text("Odebrat z paměti") }
+                }
+                Text("Odebráním se nahrávka vyřadí z paměti asistenta. Zvuk i přepis zůstávají uložené v cloudu.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text("Tato nahrávka je archivovaná — uložená v cloudu, ale mimo paměť asistenta.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             HorizontalDivider()

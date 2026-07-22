@@ -70,7 +70,9 @@ Working: BLE record/sync/delete, auto-record on call (with battery-optimization
 exemption + system-managed auto-reconnect that survives Doze), a **live device
 dashboard** (connection, battery %, last-sync, and a one-tap **manual meeting
 record** button), **low-battery + call-summary notifications**, transcription,
-diarization, summary, playback, OTA, **synced tap-to-seek transcript playback**
+diarization, summary, playback, **background OTA** (downloads via DownloadManager so
+it survives leaving the app; auto-checks for new versions without a restart),
+**synced tap-to-seek transcript playback**
 (tap a line to jump there; the active line highlights as it plays), **per-recording
 Ask-AI** (grounded Q&A over the transcript), **full-text search** across transcripts,
 and **share/export** of the summary + timestamped transcript. Planned (see issues):
