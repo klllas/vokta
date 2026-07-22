@@ -199,6 +199,16 @@ fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
     }
     // Load on mount and re-search (debounced) as the query changes.
     LaunchedEffect(query) { if (query.isNotEmpty()) kotlinx.coroutines.delay(350); reload() }
+    // After a background sync finishes, wait for server-side transcription then
+    // refresh the list so newly-synced calls appear without a manual refresh.
+    var lastSyncSeen by remember { mutableStateOf(CallRecordService.lastSyncEpoch) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(3000)
+            val ls = CallRecordService.lastSyncEpoch
+            if (ls != lastSyncSeen) { lastSyncSeen = ls; kotlinx.coroutines.delay(9000); reload() }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -333,15 +343,16 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
                 // flipping the physical switch is reflected within ~1 second.
                 LaunchedEffect(Unit) {
                     while (true) {
-                        if (CallRecordService.running && CallRecordService.connected && !CallRecordService.manualRecording)
+                        if (CallRecordService.running && CallRecordService.connected &&
+                            !CallRecordService.manualRecording && !CallRecordService.syncing)
                             CallRecordService.refreshStatus(ctx)
-                        kotlinx.coroutines.delay(1200)
+                        kotlinx.coroutines.delay(2000)
                     }
                 }
-                if (connected && !manualRec) {
-                    val icon = when (mode) { MODE_MEETING -> "👥"; MODE_CALL -> "📞"; else -> "" }
-                    Text("Režim přepínače: " + (mode?.let { "$icon $it" } ?: "zjišťuji…"),
-                        style = MaterialTheme.typography.bodyMedium)
+                // Only show the mode line once it's actually known (no "zjišťuji" noise).
+                if (connected && !manualRec && mode != null) {
+                    val icon = if (mode == MODE_CALL) "📞" else "👥"
+                    Text("Režim přepínače: $icon $mode", style = MaterialTheme.typography.bodyMedium)
                 }
 
                 // Button label follows the switch: 'Nahrát hovor' in call mode,

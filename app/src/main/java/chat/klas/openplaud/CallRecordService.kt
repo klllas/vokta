@@ -95,10 +95,10 @@ class CallRecordService : Service() {
     private fun startWatchdog() = scope.launch {
         while (true) {
             kotlinx.coroutines.delay(30_000)
-            if (recording) continue
+            if (recording || syncing) continue
             if (ble?.isConnected != true) runCatching { ensureConnected() }
             connected = ble?.isConnected == true
-            if (connected) runCatching { pollStatus() }
+            if (connected && !syncing) runCatching { pollStatus() }
         }
     }
 
@@ -133,7 +133,7 @@ class CallRecordService : Service() {
                 note("Synchronizuji…"); syncAfterCall(); note("Sleduji hovory…")
             }
             ACTION_REC_TOGGLE -> scope.launch { toggleManualRecord() }
-            ACTION_POLL_STATUS -> if (!recording) scope.launch { if (ensureConnected()) runCatching { pollStatus() } }
+            ACTION_POLL_STATUS -> if (!recording && !syncing) scope.launch { if (!syncing && ensureConnected()) runCatching { pollStatus() } }
             ACTION_CALIB -> if (!recording) {
                 val label = intent.getStringExtra("label") ?: "?"
                 scope.launch {
@@ -202,11 +202,11 @@ class CallRecordService : Service() {
 
     private suspend fun syncAfterCall() {
         val b = ble ?: return; val a = api ?: return
-        if (!ensureConnected()) return
-        syncing = true
-        kotlinx.coroutines.delay(1500)   // let the pen finalize the file
+        syncing = true   // set first so status polling backs off for the whole sync
         var uploaded = 0
         try {
+            if (!ensureConnected()) return
+            kotlinx.coroutines.delay(1500)   // let the pen finalize the file
             for (e in b.list()) {
                 if (e.size <= 0) continue
                 val mp3 = b.download(e.timestamp, e.size) {}
