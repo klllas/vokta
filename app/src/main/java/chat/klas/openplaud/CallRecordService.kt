@@ -82,6 +82,7 @@ class CallRecordService : Service() {
         startForeground(1, buildNotification("Sleduji hovory…"))
         val p = getSharedPreferences("openplaud", Context.MODE_PRIVATE)
         val url = p.getString("url", "") ?: ""; val token = p.getString("token", "") ?: ""
+        deviceMode = p.getInt("last_mode", -1)   // show last-known switch mode until re-read
         api = Api(url, token)
         ble = PenBle(this) { log(it) }
         scope.launch { if (ensureConnected()) runCatching { pollStatus() } }
@@ -105,7 +106,12 @@ class CallRecordService : Service() {
     private suspend fun pollStatus() {
         val s = ble?.status() ?: return
         statusRaw = s.raw.joinToString("") { "%02x".format(it) }
-        deviceMode = s.mode
+        // The device reports 0 for the switch until it's first moved after power-on;
+        // only accept a real value (1/2) and remember it so we never revert to unknown.
+        if (s.mode == 1 || s.mode == 2) {
+            deviceMode = s.mode
+            getSharedPreferences("openplaud", Context.MODE_PRIVATE).edit().putInt("last_mode", s.mode).apply()
+        }
         if (s.battery in 0..100) {
             battery = s.battery
             if (s.battery in 1..20 && !lowBattWarned) {

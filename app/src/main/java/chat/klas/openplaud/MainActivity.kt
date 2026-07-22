@@ -344,22 +344,23 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium)
                 }
 
-                val callMode = mode == MODE_CALL
-                // In call mode the meeting-record button disappears entirely.
-                if (manualRec || !callMode) {
-                    Button(
-                        onClick = { CallRecordService.toggleRecord(ctx) },
-                        enabled = connected || manualRec,
-                        colors = if (manualRec) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(if (manualRec) Icons.Filled.Stop else Icons.Filled.FiberManualRecord, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (manualRec) "Zastavit nahrávání" else "Nahrát schůzku")
-                    }
-                } else {
-                    Text("Přepínač je na „hovor\". Pro nahrávání schůzky ho přepni na „schůzku\".",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Button label follows the switch: 'Nahrát hovor' in call mode,
+                // 'Nahrát schůzku' in meeting mode. Manual recording works in either.
+                val recLabel = when {
+                    manualRec -> "Zastavit nahrávání"
+                    mode == MODE_CALL -> "Nahrát hovor"
+                    mode == MODE_MEETING -> "Nahrát schůzku"
+                    else -> "Spustit nahrávání"
+                }
+                Button(
+                    onClick = { CallRecordService.toggleRecord(ctx) },
+                    enabled = connected || manualRec,
+                    colors = if (manualRec) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(if (manualRec) Icons.Filled.Stop else Icons.Filled.FiberManualRecord, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(recLabel)
                 }
             }
         }
@@ -370,10 +371,11 @@ const val MODE_MEETING = "Schůzka"
 const val MODE_CALL = "Hovor"
 
 /** Maps the device's 0x0f switch byte (payload[3]) to the physical slide-switch
- *  position. Calibrated: 0x02 = meeting, 0x01 = call. null = not yet read. */
+ *  position. Verified against live behaviour: 0x01 = meeting, 0x02 = call.
+ *  null = not yet read. */
 private fun modeOf(mode: Int): String? = when (mode) {
-    2 -> MODE_MEETING
-    1 -> MODE_CALL
+    1 -> MODE_MEETING
+    2 -> MODE_CALL
     else -> null
 }
 

@@ -39,7 +39,7 @@ Two custom services; the app uses the `0xf0f0` one for everything:
 | 0x0a | **list recording entry** | resp `…0a 14 "20260721204657" 0001507C 01…` = **filename(ts) + size 86140 B** |
 | 0x0b | **select / start transfer** | write `…0b 12 "20260721204657"`; resp `…0b 05 0000 01507c` (size) |
 | 0x0d | **delete recording (permanent)** | write `…0d 0e "20260721151345"`; resp `…0d 01 00` = OK |
-| 0x0f | status/battery/mode | resp `…0f 14 00 <batt> 01 <sw> 1e …` — payload **byte[1]=battery %** (0x64=100), **byte[3]=slide switch** (`0x02`=meeting, `0x01`=call). Decoded by calibration: two frames identical except byte[3] flips with the physical switch. |
+| 0x0f | status/battery/mode | resp `…0f 14 00 <batt> 01 <sw> 1e …` — payload **byte[1]=battery %** (0x64=100), **byte[3]=slide switch** (`0x01`=meeting, `0x02`=call; reports `0x00` until the switch is first moved after power-on). Decoded by calibration: two frames identical except byte[3] flips with the physical switch. |
 | 0x15 | recycle-bin list/step | resp echoes file being binned; app sends before 0x0d |
 | 0x03 | **connect ID handshake** | write `…03 11 "139255"` + zero-pad to 17 B. Sent right after 0x02 on connect; pen seems to require it before accepting commands. |
 | 0x04 | set clock | `04 06 <YY> <MM> <DD> <hh> <mm> <ss>` e.g. `06 1a 07 15 0f 37 02` = 2026-07-21 15:55:02 (byte0=0x06 const/dow) |
