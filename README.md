@@ -67,12 +67,15 @@ On first launch, enter your server URL and mobile token, then enable
 ## Status & roadmap
 
 Working: BLE record/sync/delete, auto-record on call (with battery-optimization
-exemption + auto-reconnect), transcription, diarization, summary, playback, OTA,
-**synced tap-to-seek transcript playback** (tap a line to jump there; the active
-line highlights as it plays), **per-recording Ask-AI** (grounded Q&A over the
-transcript), **full-text search** across transcripts, and **share/export** of the
-summary + timestamped transcript. Planned (see issues): custom summary templates,
-persistent speaker naming, word-level (WhisperX) highlighting, cross-recording RAG.
+exemption + system-managed auto-reconnect that survives Doze), a **live device
+dashboard** (connection, battery %, last-sync, and a one-tap **manual meeting
+record** button), **low-battery + call-summary notifications**, transcription,
+diarization, summary, playback, OTA, **synced tap-to-seek transcript playback**
+(tap a line to jump there; the active line highlights as it plays), **per-recording
+Ask-AI** (grounded Q&A over the transcript), **full-text search** across transcripts,
+and **share/export** of the summary + timestamped transcript. Planned (see issues):
+decode the device recording-mode byte, custom summary templates, persistent speaker
+naming, word-level (WhisperX) highlighting, calendar-aware meeting titles.
 
 ## License
 

@@ -228,6 +228,14 @@ class PenBle(private val ctx: Context, val log: (String) -> Unit) {
         }
     }
 
+    /** Poll device status (0x0f) → battery %, mode. Null if unavailable. */
+    suspend fun status(): Protocol.Status? = opLock.withLock {
+        val r = runCatching { command(Protocol.OP_STATUS) }.getOrNull() ?: return@withLock null
+        Protocol.parseStatus(r)?.also {
+            log("status: batt=${it.battery}% mode=${it.mode} raw=${it.raw.joinToString("") { b -> "%02x".format(b) }}")
+        }
+    }
+
     /** List all recordings (loop 0x0a until end marker). */
     suspend fun list(): List<Protocol.Entry> = opLock.withLock {
         val out = ArrayList<Protocol.Entry>()

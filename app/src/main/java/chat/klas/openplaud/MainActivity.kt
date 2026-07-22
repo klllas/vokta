@@ -10,9 +10,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -221,6 +223,7 @@ fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
                     }
                 }
             }
+            DeviceDashboard(ctx, onSettings)
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
                 placeholder = { Text("Hledat v přepisech") },
@@ -250,6 +253,76 @@ fun ListScreen(api: Api, onOpen: (Recording) -> Unit, onSettings: () -> Unit) {
         }
     }
     if (showSync) SyncSheet(ctx, api, onDone = { showSync = false; reload() })
+}
+
+/** Live device dashboard: connection, battery, last sync, and a manual meeting-record button. */
+@Composable
+fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
+    var running by remember { mutableStateOf(false) }
+    var connected by remember { mutableStateOf(false) }
+    var battery by remember { mutableStateOf(-1) }
+    var syncing by remember { mutableStateOf(false) }
+    var manualRec by remember { mutableStateOf(false) }
+    var manualStart by remember { mutableStateOf(0L) }
+    var lastSync by remember { mutableStateOf(0L) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            running = CallRecordService.running; connected = CallRecordService.connected
+            battery = CallRecordService.battery; syncing = CallRecordService.syncing
+            manualRec = CallRecordService.manualRecording; manualStart = CallRecordService.manualStartEpoch
+            lastSync = CallRecordService.lastSyncEpoch; now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+
+    ElevatedCard(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (!running) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Nahrávání není aktivní", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = onSettings) { Text("Zapnout") }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val dot = when { manualRec -> Color(0xFFE53935); connected -> Color(0xFF43A047); else -> MaterialTheme.colorScheme.outline }
+                    Box(Modifier.size(10.dp).clip(RoundedCornerShape(50)).background(dot))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when { manualRec -> "Nahrávám"; syncing -> "Synchronizuji"; connected -> "Připojeno"; else -> "Odpojeno" },
+                        Modifier.weight(1f), style = MaterialTheme.typography.titleMedium
+                    )
+                    if (battery in 0..100) Text("🔋 $battery %", style = MaterialTheme.typography.titleMedium)
+                }
+                val info = when {
+                    manualRec -> "Schůzka · ${fmtElapsed(now - manualStart)}"
+                    lastSync > 0 -> "Synchronizováno ${fmtAgo(now - lastSync)}"
+                    connected -> "Zařízení je připraveno"
+                    else -> "Zapni diktafon a měj ho poblíž"
+                }
+                Text(info, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                Button(
+                    onClick = { CallRecordService.toggleRecord(ctx) },
+                    enabled = connected || manualRec,
+                    colors = if (manualRec) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(if (manualRec) Icons.Filled.Stop else Icons.Filled.FiberManualRecord, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (manualRec) "Zastavit nahrávání" else "Nahrát schůzku")
+                }
+            }
+        }
+    }
+}
+
+private fun fmtElapsed(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0); return "%d:%02d".format(s / 60, s % 60)
+}
+private fun fmtAgo(ms: Long): String {
+    val m = ms / 60000
+    return when { m < 1 -> "právě teď"; m < 60 -> "před $m min"; else -> "před ${m / 60} h" }
 }
 
 @Composable

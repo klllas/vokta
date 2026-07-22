@@ -27,15 +27,25 @@ class CallRecordService : Service() {
 
     companion object {
         const val CHANNEL = "openplaud_calls"
+        const val ALERT_CHANNEL = "openplaud_alerts"
         const val ACTION_SYNC = "chat.klas.openplaud.SYNC"
+        const val ACTION_REC_TOGGLE = "chat.klas.openplaud.REC_TOGGLE"
+        // Live state observed by the UI dashboard.
         @Volatile var running = false
         @Volatile var syncing = false
+        @Volatile var connected = false
+        @Volatile var battery = -1          // -1 = unknown
+        @Volatile var deviceMode = -1
+        @Volatile var manualRecording = false
+        @Volatile var manualStartEpoch = 0L
+        @Volatile var lastSyncEpoch = 0L
         fun start(ctx: Context) {
             val i = Intent(ctx, CallRecordService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
         }
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, CallRecordService::class.java)) }
         fun syncNow(ctx: Context) { ctx.startService(Intent(ctx, CallRecordService::class.java).setAction(ACTION_SYNC)) }
+        fun toggleRecord(ctx: Context) { ctx.startService(Intent(ctx, CallRecordService::class.java).setAction(ACTION_REC_TOGGLE)) }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -72,14 +82,27 @@ class CallRecordService : Service() {
         registerCallListener()
     }
 
-    /** Keep the BLE link alive: if the device drops off (out of range, sleep), quietly
-     *  reconnect so the next call is captured. Runs while not actively recording. */
+    /** Keep the BLE link alive and refresh device status (connection, battery). Runs
+     *  while not actively recording so it never contends with an in-progress transfer. */
     private fun startWatchdog() = scope.launch {
         while (true) {
             kotlinx.coroutines.delay(30_000)
-            if (!recording && ble?.isConnected != true) {
-                runCatching { ensureConnected() }
-            }
+            if (recording) continue
+            if (ble?.isConnected != true) runCatching { ensureConnected() }
+            connected = ble?.isConnected == true
+            if (connected) runCatching { pollStatus() }
+        }
+    }
+
+    private var lowBattWarned = false
+    private suspend fun pollStatus() {
+        val s = ble?.status() ?: return
+        if (s.battery in 0..100) {
+            battery = s.battery; deviceMode = s.mode
+            if (s.battery in 1..20 && !lowBattWarned) {
+                lowBattWarned = true
+                alert("Slabá baterie diktafonu", "Zbývá $battery % — nabij zařízení, ať v noci nezhasne.")
+            } else if (s.battery > 30) lowBattWarned = false
         }
     }
 
@@ -90,24 +113,46 @@ class CallRecordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_SYNC && !recording) scope.launch {
-            note("Synchronizuji…"); syncAfterCall(); note("Sleduji hovory…")
+        when (intent?.action) {
+            ACTION_SYNC -> if (!recording) scope.launch {
+                note("Synchronizuji…"); syncAfterCall(); note("Sleduji hovory…")
+            }
+            ACTION_REC_TOGGLE -> scope.launch { toggleManualRecord() }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
-        running = false
+        running = false; connected = false; manualRecording = false
         unregisterCallListener()
         runCatching { ble?.close() }
         super.onDestroy()
     }
 
+    /** Manual meeting recording: same start/stop commands as call auto-record, driven
+     *  from the app instead of a phone call. Room-vs-call audio depends on the slide switch. */
+    private suspend fun toggleManualRecord() {
+        if (manualRecording) {
+            manualRecording = false; recording = false
+            runCatching { ble?.stopRecording() }
+            note("Nahrávka uložena, synchronizuji…")
+            syncAfterCall()
+            note("Sleduji hovory…")
+        } else {
+            if (recording) return                       // a call is already recording
+            if (!ensureConnected()) { note("Zařízení není připojeno"); return }
+            runCatching { ble?.startRecording() }
+            manualStartEpoch = System.currentTimeMillis(); manualRecording = true; recording = true
+            note("Nahrávám schůzku 🔴")
+        }
+    }
+
     // ---- connection keepalive ----
     private suspend fun ensureConnected(): Boolean = lock.withLock {
         val b = ble ?: return false
-        if (b.isConnected) return true
-        return try { b.connect(); true } catch (e: Exception) { log("připojení selhalo: ${e.message}"); false }
+        if (b.isConnected) { connected = true; return true }
+        return try { b.connect(); connected = true; true }
+        catch (e: Exception) { connected = false; log("připojení selhalo: ${e.message}"); false }
     }
 
     // ---- call state ----
@@ -132,14 +177,27 @@ class CallRecordService : Service() {
     private suspend fun syncAfterCall() {
         val b = ble ?: return; val a = api ?: return
         if (!ensureConnected()) return
+        syncing = true
         kotlinx.coroutines.delay(1500)   // let the pen finalize the file
+        var uploaded = 0
         try {
             for (e in b.list()) {
                 if (e.size <= 0) continue
                 val mp3 = b.download(e.timestamp, e.size) {}
-                if (a.uploadRecording("Call-${e.timestamp}.mp3", mp3)) runCatching { b.delete(e.timestamp) }
+                if (a.uploadRecording("Call-${e.timestamp}.mp3", mp3)) { uploaded++; runCatching { b.delete(e.timestamp) } }
             }
         } catch (e: Exception) { log("sync po hovoru: ${e.message}") }
+        finally { syncing = false }
+        if (uploaded > 0) { lastSyncEpoch = System.currentTimeMillis(); scope.launch { notifyLatestSummary() } }
+    }
+
+    /** After a synced recording is transcribed server-side, push its summary as a notification. */
+    private suspend fun notifyLatestSummary() {
+        val a = api ?: return
+        kotlinx.coroutines.delay(20_000)   // give the GPU pipeline time to transcribe
+        val rec = runCatching { a.listRecordings().firstOrNull() }.getOrNull() ?: return
+        val summary = runCatching { a.summarize(rec.id) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        alert("Hovor přepsán", summary)
     }
 
     // ---- telephony listener (modern + legacy) ----
@@ -170,8 +228,22 @@ class CallRecordService : Service() {
     // ---- notification ----
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL, "Vokta – hovory", NotificationManager.IMPORTANCE_LOW)
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Vokta – hovory", NotificationManager.IMPORTANCE_LOW))
+            nm.createNotificationChannel(NotificationChannel(ALERT_CHANNEL, "Vokta – upozornění", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+    }
+
+    private var alertId = 100
+    /** A dismissible heads-up alert (low battery, call summary) on a separate channel. */
+    private fun alert(title: String, text: String) {
+        runCatching {
+            val n = NotificationCompat.Builder(this, ALERT_CHANNEL)
+                .setContentTitle(title).setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setAutoCancel(true).build()
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(alertId++, n)
         }
     }
     private fun buildNotification(text: String): Notification =

@@ -98,4 +98,14 @@ object Protocol {
 
     fun isListEnd(r: Resp): Boolean = r.op == OP_LIST && r.len == 1 && r.payload[0].toInt() == 0x02
     fun isDeleteOk(r: Resp): Boolean = r.op == OP_DELETE && r.len >= 1 && r.payload[0].toInt() == 0x00
+
+    /** Device status (0x0f). Capture: payload `00 64 01 02 1e 09 ffff 03…` → byte[1]=0x64=100% battery.
+     *  `mode` byte is a best-effort guess (still being decoded); `raw` is logged for correlation. */
+    data class Status(val battery: Int, val mode: Int, val raw: ByteArray)
+    fun parseStatus(r: Resp): Status? {
+        if (r.op != OP_STATUS || r.len < 2) return null
+        val batt = r.payload[1].toInt() and 0xFF
+        val mode = if (r.payload.size > 2) r.payload[2].toInt() and 0xFF else -1
+        return Status(if (batt in 0..100) batt else -1, mode, r.payload)
+    }
 }
