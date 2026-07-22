@@ -222,8 +222,8 @@ class CallRecordService : Service() {
         val a = api ?: return
         kotlinx.coroutines.delay(20_000)   // give the GPU pipeline time to transcribe
         val rec = runCatching { a.listRecordings().firstOrNull() }.getOrNull() ?: return
-        val summary = runCatching { a.summarize(rec.id) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
-        alert("Hovor přepsán", summary)
+        val note = runCatching { a.makeNote(rec.id, rec.template ?: "call") }.getOrNull() ?: return
+        if (note.tldr.isNotBlank()) alert("Hovor přepsán", note.tldr)
     }
 
     // ---- telephony listener (modern + legacy) ----

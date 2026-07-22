@@ -18,6 +18,14 @@ data class Segment(
     val speaker: String?
 )
 
+/** Structured AI note (Plaud-style): short TL;DR + action items + key topics. */
+data class Note(
+    val tldr: String,
+    val actionItems: List<String>,
+    val topics: List<String>,
+    val template: String
+)
+
 data class Recording(
     val id: String,
     val timestamp: String,
@@ -26,11 +34,21 @@ data class Recording(
     val direction: String,
     val transcript: String,
     val summary: String?,
+    val note: Note?,
+    val template: String?,
     val inMemory: Boolean,
     val reviewed: Boolean,
     val pii: List<String>,
     val filename: String?,
     val segments: List<Segment>? = null
+)
+
+private fun JSONArray.toStrList() = (0 until length()).map { getString(it) }
+private fun JSONObject.toNote() = Note(
+    tldr = optString("tldr"),
+    actionItems = optJSONArray("action_items")?.toStrList() ?: emptyList(),
+    topics = optJSONArray("topics")?.toStrList() ?: emptyList(),
+    template = optString("template")
 )
 
 private fun JSONObject.rec() = Recording(
@@ -42,6 +60,8 @@ private fun JSONObject.rec() = Recording(
     filename = if (isNull("filename")) null else optString("filename"),
     transcript = optString("transcript"),
     summary = if (isNull("summary")) null else optString("summary"),
+    note = optJSONObject("note")?.toNote(),
+    template = if (isNull("template")) null else optString("template"),
     inMemory = optBoolean("in_memory", true),
     reviewed = optBoolean("reviewed", false),
     pii = optJSONArray("pii")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
@@ -98,12 +118,16 @@ class Api(private val baseUrl: String, private val token: String) {
         }
     }
 
-    suspend fun summarize(id: String): String = withContext(Dispatchers.IO) {
-        val empty = "".toRequestBody()
-        client.newCall(req("/api/mobile/recordings/$id/summarize").post(empty).build())
+    /** Generate (or fetch cached) a structured note; pass a template + force to regenerate. */
+    suspend fun makeNote(id: String, template: String, force: Boolean = false): Note = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("template", template).put("force", force).toString()
+            .toRequestBody("application/json".toMediaType())
+        client.newCall(req("/api/mobile/recordings/$id/summarize").post(body).build())
             .execute().use { r ->
                 if (!r.isSuccessful) throw RuntimeException("HTTP ${r.code}")
-                JSONObject(r.body!!.string()).optString("summary")
+                val o = JSONObject(r.body!!.string())
+                o.optJSONObject("note")?.toNote()
+                    ?: throw RuntimeException("žádný přepis k shrnutí")
             }
     }
 

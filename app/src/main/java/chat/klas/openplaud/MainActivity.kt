@@ -13,6 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -380,6 +382,9 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
 const val MODE_MEETING = "Schůzka"
 const val MODE_CALL = "Hovor"
 
+/** Plaud-style note templates (id → Czech label) shaping the AI note's emphasis. */
+val NOTE_TEMPLATES = listOf("call" to "Hovor", "meeting" to "Schůzka", "interview" to "Rozhovor", "personal" to "Osobní")
+
 /** Maps the device's 0x0f switch byte (payload[3]) to the physical slide-switch
  *  position. Verified against live behaviour: 0x01 = meeting, 0x02 = call.
  *  null = not yet read. */
@@ -405,7 +410,7 @@ fun RecordingRow(r: Recording, onClick: () -> Unit) {
             Column {
                 Text(buildString {
                     append("${fmtDur(r.duration)} · ${r.numSpeakers} mluvčí")
-                    if (r.summary != null) append(" · shrnutí ✓")
+                    if (r.summary != null) append(" · poznámka ✓")
                 }, style = MaterialTheme.typography.bodySmall)
                 Text(r.transcript.take(60), style = MaterialTheme.typography.bodySmall, maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -475,13 +480,14 @@ private fun startSync(scope: kotlinx.coroutines.CoroutineScope, ctx: Context, ap
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var rec by remember { mutableStateOf(rec0) }
     var busy by remember { mutableStateOf(false) }
+    var template by remember { mutableStateOf(rec0.note?.template ?: rec0.template ?: "call") }
     var toast by remember { mutableStateOf<String?>(null) }
     val player = remember { MediaPlayer() }
     var playing by remember { mutableStateOf(false) }
@@ -541,19 +547,47 @@ fun DetailScreen(api: Api, rec0: Recording, onBack: () -> Unit) {
             }
 
             ElevatedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("Shrnutí", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
-                    if (rec.summary != null) Text(rec.summary!!, style = MaterialTheme.typography.bodyMedium)
-                    else Button(onClick = {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Poznámka", style = MaterialTheme.typography.titleMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NOTE_TEMPLATES.forEach { (id, label) ->
+                            FilterChip(selected = template == id, onClick = { template = id }, label = { Text(label) })
+                        }
+                    }
+                    val note = rec.note
+                    if (note != null && !busy) {
+                        if (note.tldr.isNotBlank()) Text(note.tldr, style = MaterialTheme.typography.bodyMedium)
+                        if (note.actionItems.isNotEmpty()) {
+                            Text("Úkoly", style = MaterialTheme.typography.titleSmall)
+                            note.actionItems.forEach { item ->
+                                Row {
+                                    Text("☐ ", style = MaterialTheme.typography.bodyMedium)
+                                    Text(item, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                        if (note.topics.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                note.topics.forEach { topic ->
+                                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(50)) {
+                                        Text(topic, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Button(onClick = {
                         busy = true
                         scope.launch {
-                            try { rec = rec.copy(summary = api.summarize(rec.id)) }
-                            catch (e: Exception) { toast = "shrnutí selhalo: ${e.message}" }
+                            try { rec = rec.copy(note = api.makeNote(rec.id, template, force = rec.note != null), template = template) }
+                            catch (e: Exception) { toast = "poznámka selhala: ${e.message}" }
                             busy = false
                         }
                     }, enabled = !busy) {
-                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Vytvořit shrnutí")
+                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Text(if (rec.note == null) "Vytvořit poznámku" else "Přegenerovat")
                     }
                 }
             }
@@ -667,7 +701,12 @@ private fun shareRecording(ctx: Context, rec: Recording) {
     val body = buildString {
         append("Vokta — ").append(prettyTs(rec)).append("\n")
         append("${fmtDur(rec.duration)} · ${rec.numSpeakers} mluvčí\n\n")
-        rec.summary?.let { append("SHRNUTÍ\n").append(it).append("\n\n") }
+        val note = rec.note
+        if (note != null) {
+            if (note.tldr.isNotBlank()) append("SHRNUTÍ\n").append(note.tldr).append("\n\n")
+            if (note.actionItems.isNotEmpty()) { append("ÚKOLY\n"); note.actionItems.forEach { append("• ").append(it).append("\n") }; append("\n") }
+            if (note.topics.isNotEmpty()) append("TÉMATA\n").append(note.topics.joinToString(", ")).append("\n\n")
+        } else rec.summary?.let { append("SHRNUTÍ\n").append(it).append("\n\n") }
         append("PŘEPIS\n")
         val segs = rec.segments
         if (!segs.isNullOrEmpty())
