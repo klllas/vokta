@@ -33,6 +33,14 @@ class PenBle(private val ctx: Context, val log: (String) -> Unit) {
 
     private var gatt: BluetoothGatt? = null
     private var cmdChar: BluetoothGattCharacteristic? = null
+    // When true, a dropped link is re-established by the Bluetooth stack itself
+    // (gatt.connect() = system-managed background reconnect) so the device stays
+    // connected — and therefore awake — even while the phone is in Doze overnight.
+    @Volatile private var keepAlive = false
+    // True only after a full connect() (services + notifications + handshake). A
+    // background auto-reconnect keeps the link up (device awake) but leaves this
+    // false, so the next op does a clean full re-init instead of trusting a bare link.
+    @Volatile private var ready = false
 
     private val opLock = Mutex()
     private var pendingOp: CompletableDeferred<Unit>? = null   // generic GATT-op completion
@@ -83,7 +91,16 @@ class PenBle(private val ctx: Context, val log: (String) -> Unit) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 log("připojeno, hledám služby…"); g.requestMtu(517)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                log("odpojeno (status $status)"); complete()
+                cmdChar = null; ready = false
+                complete()
+                if (keepAlive) {
+                    // System-managed reconnect: fires whenever the device is back in
+                    // range, without the app needing to run (works through Doze).
+                    log("odpojeno (status $status) — obnovuji spojení na pozadí")
+                    runCatching { g.connect() }
+                } else {
+                    log("odpojeno (status $status)")
+                }
             }
         }
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
@@ -127,6 +144,9 @@ class PenBle(private val ctx: Context, val log: (String) -> Unit) {
         // drain any stale notifications
         while (control.tryReceive().isSuccess) {}
         while (data.tryReceive().isSuccess) {}
+        ready = false
+        runCatching { gatt?.close() }   // release any stale/background-reconnected gatt
+        keepAlive = true   // maintain the link from now on; drops auto-reconnect
         gattOp(15_000) { gatt = dev.connectGatt(ctx, false, callback); gatt != null }
         val g = gatt ?: throw PenException("připojení selhalo")
         val svc = g.getService(Protocol.SERVICE) ?: throw PenException("služba nenalezena")
@@ -144,6 +164,7 @@ class PenBle(private val ctx: Context, val log: (String) -> Unit) {
         runCatching { command(Protocol.OP_DETAIL) }          // 0x05
         runCatching { command(0x18) }
         runCatching { command(0x17) }
+        ready = true
         log("handshake OK")
     }
 
@@ -160,7 +181,7 @@ class PenBle(private val ctx: Context, val log: (String) -> Unit) {
         log("nahrávání zastaveno a uloženo")
     }
 
-    val isConnected: Boolean get() = gatt != null && cmdChar != null
+    val isConnected: Boolean get() = gatt != null && cmdChar != null && ready
 
     /** Debug console: send an arbitrary op + payload; responses log via '←' automatically. */
     suspend fun rawSend(op: Int, payload: ByteArray = ByteArray(0)) {
@@ -263,6 +284,8 @@ class PenBle(private val ctx: Context, val log: (String) -> Unit) {
     }
 
     fun close() {
+        keepAlive = false   // intentional shutdown — do not auto-reconnect
+        ready = false
         runCatching { gatt?.disconnect(); gatt?.close() }
         gatt = null
     }
