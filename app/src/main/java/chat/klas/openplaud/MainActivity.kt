@@ -355,23 +355,22 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
                     Text("Režim přepínače: $icon $mode", style = MaterialTheme.typography.bodyMedium)
                 }
 
-                // Button label follows the switch: 'Nahrát hovor' in call mode,
-                // 'Nahrát schůzku' in meeting mode. Manual recording works in either.
-                val recLabel = when {
-                    manualRec -> "Zastavit nahrávání"
-                    mode == MODE_CALL -> "Nahrát hovor"
-                    mode == MODE_MEETING -> "Nahrát schůzku"
-                    else -> "Spustit nahrávání"
-                }
-                Button(
-                    onClick = { CallRecordService.toggleRecord(ctx) },
-                    enabled = connected || manualRec,
-                    colors = if (manualRec) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(if (manualRec) Icons.Filled.Stop else Icons.Filled.FiberManualRecord, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(recLabel)
+                // Calls are captured automatically, so the manual button is for meetings
+                // only. In call mode we just reassure the user that recording is automatic.
+                when {
+                    manualRec -> Button(
+                        onClick = { CallRecordService.toggleRecord(ctx) },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Icon(Icons.Filled.Stop, null); Spacer(Modifier.width(8.dp)); Text("Zastavit nahrávání") }
+
+                    mode == MODE_MEETING -> Button(
+                        onClick = { CallRecordService.toggleRecord(ctx) },
+                        enabled = connected, modifier = Modifier.fillMaxWidth()
+                    ) { Icon(Icons.Filled.FiberManualRecord, null); Spacer(Modifier.width(8.dp)); Text("Nahrát schůzku") }
+
+                    mode == MODE_CALL -> Text("📞 Hovory se nahrávají automaticky.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
