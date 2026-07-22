@@ -329,8 +329,15 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
                 Text(info, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 val mode = modeOf(deviceMode)
-                // Ask the device for its switch position shortly after connecting.
-                LaunchedEffect(connected) { if (connected) CallRecordService.refreshStatus(ctx) }
+                // While the dashboard is visible, poll the switch position frequently so
+                // flipping the physical switch is reflected within ~1 second.
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        if (CallRecordService.running && CallRecordService.connected && !CallRecordService.manualRecording)
+                            CallRecordService.refreshStatus(ctx)
+                        kotlinx.coroutines.delay(1200)
+                    }
+                }
                 if (connected && !manualRec) {
                     val icon = when (mode) { MODE_MEETING -> "👥"; MODE_CALL -> "📞"; else -> "" }
                     Text("Režim přepínače: " + (mode?.let { "$icon $it" } ?: "zjišťuji…"),
@@ -338,19 +345,22 @@ fun DeviceDashboard(ctx: Context, onSettings: () -> Unit) {
                 }
 
                 val callMode = mode == MODE_CALL
-                Button(
-                    onClick = { CallRecordService.toggleRecord(ctx) },
-                    enabled = (connected || manualRec) && !callMode,
-                    colors = if (manualRec) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(if (manualRec) Icons.Filled.Stop else Icons.Filled.FiberManualRecord, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (manualRec) "Zastavit nahrávání" else "Nahrát schůzku")
+                // In call mode the meeting-record button disappears entirely.
+                if (manualRec || !callMode) {
+                    Button(
+                        onClick = { CallRecordService.toggleRecord(ctx) },
+                        enabled = connected || manualRec,
+                        colors = if (manualRec) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(if (manualRec) Icons.Filled.Stop else Icons.Filled.FiberManualRecord, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (manualRec) "Zastavit nahrávání" else "Nahrát schůzku")
+                    }
+                } else {
+                    Text("Přepínač je na „hovor\". Pro nahrávání schůzky ho přepni na „schůzku\".",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (callMode && !manualRec)
-                    Text("Přepínač je na „hovor\" — přepni ho na „schůzku\" pro nahrávání schůzky.",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
         }
     }

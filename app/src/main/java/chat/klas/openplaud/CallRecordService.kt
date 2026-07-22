@@ -66,9 +66,11 @@ class CallRecordService : Service() {
     @Suppress("DEPRECATION")
     private var legacyListener: android.telephony.PhoneStateListener? = null
 
+    // BLE frame/diagnostic log — kept in a ring buffer only. The foreground
+    // notification is updated separately via note() on real state changes, so
+    // frequent status polling doesn't make it flicker.
     private fun log(s: String) {
         synchronized(logBuf) { logBuf.addLast(s); while (logBuf.size > 200) logBuf.removeFirst() }
-        note(s)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
